@@ -2,7 +2,7 @@
 // Shared helpers and global RAF gate for optional visualizer frame throttling.
 
 import type { VisualizerFrameRate } from '../types';
-import { IS_ANDROID_WEBVIEW } from './platform';
+import { IS_MOBILE_WEBVIEW } from './platform';
 
 type AnimationFrameCallback = FrameRequestCallback;
 type RequestAnimationFrameFn = (callback: AnimationFrameCallback) => number;
@@ -186,7 +186,7 @@ export const installGlobalVisualizerFrameRateLimiter = (overrideFrameRate?: Visu
     const effectiveFrameRate = initialFrameRate === 'off'
         && !overrideFrameRate
         && storedFrameRateRaw === null
-        && IS_ANDROID_WEBVIEW
+        && IS_MOBILE_WEBVIEW
         ? 30
         : initialFrameRate;
     if (effectiveFrameRate === 'off') {

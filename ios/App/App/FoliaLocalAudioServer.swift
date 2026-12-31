@@ -97,7 +97,7 @@ final class FoliaLocalAudioServer {
     /// 把一个远端音频地址挂到本地服务上，返回可交给 <audio> 的本地 URL。
     func registerRemoteAudio(_ value: String, headers: [String: String]?, allowAnyHost: Bool) throws -> String {
         guard let url = URL(string: value), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" || allowAnyHost else {
+              scheme == "http" || scheme == "https", url.host?.isEmpty == false else {
             throw NSError(domain: "FoliaLocalAudioServer", code: 5, userInfo: [NSLocalizedDescriptionKey: "Unsupported remote audio url"])
         }
         let host = (url.host ?? "").lowercased()
@@ -106,10 +106,7 @@ final class FoliaLocalAudioServer {
             throw NSError(domain: "FoliaLocalAudioServer", code: 6, userInfo: [NSLocalizedDescriptionKey: "Unsupported remote audio host"])
         }
         let port = try start()
-        let token = Data(value.utf8).base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        let token = UUID().uuidString
         stateLock.lock()
         remoteURLs.removeValue(forKey: token)
         remoteURLs[token] = value
@@ -246,6 +243,12 @@ final class FoliaLocalAudioServer {
         let total = size.int64Value
         let mime = Self.mimeType(for: fileURL.lastPathComponent)
         let range = Self.parseRange(headers["range"], total: total)
+        if let value = headers["range"], value.hasPrefix("bytes="), range == nil {
+            let response = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(total)\r\n"
+                + Self.corsHeaders + "Content-Length: 0\r\nConnection: close\r\n\r\n"
+            _ = foliaWriteAll(fd: fd, data: Data(response.utf8))
+            return
+        }
         let start = range?.start ?? 0
         let end = range?.end ?? (total - 1)
         let length = end - start + 1
@@ -289,6 +292,10 @@ final class FoliaLocalAudioServer {
         if let extra = remoteHeaders(for: token) {
             extra.forEach { request.setValue($0.value, forHTTPHeaderField: $0.key) }
         }
+        if request.value(forHTTPHeaderField: "Cookie") == nil,
+           let cookie = FoliaCookieJar.shared.cookieHeader(for: targetURL) {
+            request.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         if let range = headers["range"], range.hasPrefix("bytes=") {
             request.setValue(range, forHTTPHeaderField: "Range")
         }
@@ -309,9 +316,10 @@ final class FoliaLocalAudioServer {
             guard let suffix = Int64(endText), suffix > 0 else { return nil }
             start = max(0, total - suffix)
         } else {
-            guard let parsed = Int64(startText) else { return nil }
-            start = max(0, min(parsed, total - 1))
-            if !endText.isEmpty, let parsedEnd = Int64(endText) {
+            guard let parsed = Int64(startText), parsed >= 0, parsed < total else { return nil }
+            start = parsed
+            if !endText.isEmpty {
+                guard let parsedEnd = Int64(endText), parsedEnd >= start else { return nil }
                 end = max(start, min(parsedEnd, total - 1))
             }
         }

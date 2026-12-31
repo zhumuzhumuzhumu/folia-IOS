@@ -20,11 +20,13 @@ final class FoliaMediaSession {
     private var commandsConfigured = false
     private var audioSessionConfigured = false
     private var interruptionObserver: NSObjectProtocol?
-    private var activationObserver: NSObjectProtocol?
+    private var interrupted = false
+    private var resumeAfterInterruption = false
+    private var routeObserver: NSObjectProtocol?
     private var backgroundObserver: NSObjectProtocol?
     private var foregroundObserver: NSObjectProtocol?
     private var artworkTask: URLSessionDataTask?
-    private var artworkCache: [String: MPMediaItemArtwork] = [:]
+    private let artworkCache = NSCache<NSString, MPMediaItemArtwork>()
     private var currentCoverURL = ""
     private var lastPositionSeconds: Double = 0
     private var lastDurationSeconds: Double = 0
@@ -38,6 +40,7 @@ final class FoliaMediaSession {
     func configure() {
         guard !commandsConfigured else { return }
         commandsConfigured = true
+        artworkCache.countLimit = 10
 
         let center = MPRemoteCommandCenter.shared()
         center.playCommand.isEnabled = true
@@ -71,6 +74,19 @@ final class FoliaMediaSession {
             return .success
         }
 
+        center.changePlaybackPositionCommand.isEnabled = false
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let seek = event as? MPChangePlaybackPositionCommandEvent,
+                  seek.positionTime.isFinite, seek.positionTime >= 0,
+                  let self else { return .commandFailed }
+            DispatchQueue.main.async {
+                guard self.lastDurationSeconds > 0 else { return }
+                self.plugin?.notifyListeners("mediaAction", data: [
+                    "action": "seek", "seconds": min(seek.positionTime, self.lastDurationSeconds)
+                ])
+            }
+            return .success
+        }
         observeAudioSession()
     }
 
@@ -92,21 +108,39 @@ final class FoliaMediaSession {
                       let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
                 switch type {
                 case .began:
+                    self.interrupted = true
+                    self.resumeAfterInterruption = self.lastPlaying
                     self.audioSessionConfigured = false
                 case .ended:
-                    self.audioSessionConfigured = false
+                    self.interrupted = false
+                    let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                    defer { self.resumeAfterInterruption = false }
+                    guard self.resumeAfterInterruption,
+                          AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
+                    else {
+                        self.emit("pause")
+                        return
+                    }
                     self.activateAudioSession()
-                    self.notifyAudioSessionResumed()
+                    if self.audioSessionConfigured { self.notifyAudioSessionResumed() }
+                    else { self.emit("pause") }
                 @unknown default:
                     break
                 }
             }
         }
-        if activationObserver == nil {
+        if routeObserver == nil {
             // 不再监听 didBecomeActive：回前台时重新 setCategory/setActive 会让
             // WebKit 的媒体会话进入 interrupted（iOS 27 上表现为播放几秒后自动暂停）。
             // 中断恢复交给下面的 interruptionNotification；普通前后台切换由 WebKit 自己恢复。
-            activationObserver = nil
+            routeObserver = center.addObserver(
+                forName: AVAudioSession.routeChangeNotification,
+                object: AVAudioSession.sharedInstance(), queue: .main
+            ) { [weak self] note in
+                guard let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                self?.emit("pause")
+            }
         }
         if backgroundObserver == nil {
             // 进入后台/息屏时重申音频会话是 active 的：Info.plist 已有
@@ -127,18 +161,21 @@ final class FoliaMediaSession {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.notifyAudioSessionResumed()
+                guard let self, self.lastPlaying, !self.interrupted else { return }
+                self.notifyAudioSessionResumed()
             }
         }
     }
 
     /// 后台/息屏时保持 AVAudioSession active，但不改 category，避免 WebKit 媒体会话被中断。
     func keepAudioSessionActive() {
+        guard lastPlaying, !interrupted, audioSessionConfigured else { return }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setActive(true)
             audioSessionConfigured = true
         } catch {
+            NSLog("Folia background audio: %@", error.localizedDescription)
             // 保持失败时交给 interruption 通知在系统恢复后重试。
         }
     }
@@ -155,14 +192,14 @@ final class FoliaMediaSession {
     /// setCategory/setActive，iOS 会反复重配音频路由，WKWebView 的 AudioContext 随之
     /// 进入 interrupted，表现就是「音频在缓冲、播放键亮着，却没有声音、进度也不走」。
     func activateAudioSession() {
-        guard !audioSessionConfigured else { return }
+        guard !interrupted, !audioSessionConfigured else { return }
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
             audioSessionConfigured = true
         } catch {
-            // 静默失败：调用方只关心界面上的播放状态。
+            NSLog("Folia audio activation: %@", error.localizedDescription)
         }
     }
 
@@ -180,13 +217,16 @@ final class FoliaMediaSession {
         title: String,
         artist: String,
         album: String,
-        coverURL: String,
+        coverURL newCoverURL: String?,
         playing: Bool,
+        rate: Double,
         positionMs: Double,
         durationMs: Double
     ) {
         configure()
 
+        if playing { activateAudioSession() }
+        let coverURL = newCoverURL ?? currentCoverURL
         lastTitle = title
         lastArtist = artist
         lastAlbum = album
@@ -194,13 +234,15 @@ final class FoliaMediaSession {
         lastPositionSeconds = max(0, positionMs / 1000.0)
         lastDurationSeconds = max(0, durationMs / 1000.0)
 
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = lastDurationSeconds > 0
+        if lastDurationSeconds > 0 { lastPositionSeconds = min(lastDurationSeconds, lastPositionSeconds) }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title.isEmpty ? "Unknown Song" : title,
             MPMediaItemPropertyArtist: artist,
             MPMediaItemPropertyAlbumTitle: album,
             MPMediaItemPropertyPlaybackDuration: lastDurationSeconds,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: lastPositionSeconds,
-            MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: playing ? (rate.isFinite && rate > 0 ? rate : 1.0) : 0.0,
         ]
         if let artwork = artwork(for: coverURL) {
             info[MPMediaItemPropertyArtwork] = artwork
@@ -217,6 +259,11 @@ final class FoliaMediaSession {
     }
 
     func clear() {
+        lastPlaying = false
+        resumeAfterInterruption = false
+        lastDurationSeconds = 0
+        lastPositionSeconds = 0
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = false
         artworkTask?.cancel()
         artworkTask = nil
         currentCoverURL = ""
@@ -226,34 +273,63 @@ final class FoliaMediaSession {
         // 也不设置 playbackState（同上：无 entitlement）。
     }
 
+    // Report only the scheme, never signed URLs or embedded artwork bytes.
+    func diagnostics() -> [String: Any] {
+        let info = MPNowPlayingInfoCenter.default().nowPlayingInfo
+        let applied = info?[MPMediaItemPropertyArtwork] != nil
+        return [
+            "cover": URL(string: currentCoverURL)?.scheme ?? "",
+            "status": applied ? "applied" : (currentCoverURL.isEmpty ? "none" : "unavailable"),
+            "detail": "playing=\(lastPlaying), interrupted=\(interrupted), duration=\(lastDurationSeconds)",
+            "at": Date().timeIntervalSince1970 * 1000,
+            "applied": applied,
+            "power": ProcessInfo.processInfo.isLowPowerModeEnabled ? "low" : "normal"
+        ]
+    }
+
     private func artwork(for url: String) -> MPMediaItemArtwork? {
-        artworkCache[url]
+        artworkCache.object(forKey: url as NSString)
     }
 
     private func loadArtwork(_ urlString: String) {
-        guard let url = URL(string: urlString), !urlString.isEmpty else { return }
-        if artworkCache[urlString] != nil { return }
+        guard !urlString.isEmpty, let url = URL(string: urlString) else { return }
+        if urlString.hasPrefix("data:image/jpeg;base64,") {
+            guard let bytes = Data(base64Encoded: String(urlString.dropFirst("data:image/jpeg;base64,".count))),
+                  let image = UIImage(data: bytes) else {
+                NSLog("Folia invalid artwork thumbnail")
+                return
+            }
+            publishArtwork(image, for: urlString)
+            return
+        }
+        if artwork(for: urlString) != nil { return }
         artworkTask?.cancel()
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.setValue(FoliaLocalAudioServer.remoteUserAgentForArtwork, forHTTPHeaderField: "User-Agent")
-        artworkTask = URLSession.shared.dataTask(with: request) { [weak self] data, _, _ in
-            guard let self, let data, let image = UIImage(data: data) else { return }
-            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-            DispatchQueue.main.async {
-                self.artworkCache[urlString] = artwork
-                // 只有当前还在放这一首时才补封面，避免切歌后旧封面覆盖新元数据。
-                guard self.currentCoverURL == urlString else { return }
-                var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                info[MPMediaItemPropertyArtwork] = artwork
-                MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        artworkTask = URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+            guard let data, let image = UIImage(data: data) else {
+                if (error as? URLError)?.code != .cancelled { NSLog("Folia artwork unavailable") }
+                return
             }
+            DispatchQueue.main.async { self?.publishArtwork(image, for: urlString) }
         }
         artworkTask?.resume()
     }
 
+    private func publishArtwork(_ image: UIImage, for urlString: String) {
+        // 只有当前还在放这一首时才补封面，避免切歌后旧封面覆盖新元数据。
+        guard currentCoverURL == urlString, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        artworkCache.setObject(artwork, forKey: urlString as NSString)
+        info[MPMediaItemPropertyArtwork] = artwork
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
     private func emit(_ action: String) {
         DispatchQueue.main.async { [weak self] in
+            if action == "pause" || action == "stop" { self?.resumeAfterInterruption = false }
+            if action == "stop" { self?.clear() }
             self?.plugin?.notifyListeners("mediaAction", data: ["action": action])
         }
     }

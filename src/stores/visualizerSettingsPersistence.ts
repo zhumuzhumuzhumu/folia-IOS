@@ -4,7 +4,7 @@ import {
     temperaPostProcessCompressionDefault,
 } from '../services/temperaTuningDefaults';
 import { resolveLumiereTuningDefaults } from '../services/lumiereTuningDefaults';
-import { isCapacitorAndroid } from '../platform/runtime';
+import { isCapacitorMobile } from '../platform/runtime';
 
 // 只做字符串校验，走 types/visualizerModes 而不是 registry：后者的 eager glob 会把 13 个
 // renderer（含 three.js）拉进来，而这里读的只是一个 localStorage 字符串。
@@ -501,7 +501,7 @@ export const LUMIERE_TUNING_STORAGE_KEY = 'lumiere_tuning';
 const LUMIERE_ANDROID_QUALITY_MIGRATION_KEY = 'lumiere_android_quality_v1';
 
 const migrateAndroidLumiereQuality = (tuning: LumiereTuning): LumiereTuning => {
-    if (typeof window === 'undefined' || !isCapacitorAndroid()) return tuning;
+    if (typeof window === 'undefined' || !isCapacitorMobile()) return tuning;
     if (tuning.renderQuality !== 'full') return tuning;
     try {
         if (localStorage.getItem(LUMIERE_ANDROID_QUALITY_MIGRATION_KEY) === '1') return tuning;

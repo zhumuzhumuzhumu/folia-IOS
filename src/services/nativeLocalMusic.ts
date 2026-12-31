@@ -147,7 +147,7 @@ export const copyAndroidLocalAudio = async (
     fileSize?: number,
 ): Promise<string | null> => {
     const plugin = getPlugin();
-    if (!ref || !plugin?.copyLocalAudio) return null;
+    if (isIosNativeRuntime() || !ref || !plugin?.copyLocalAudio) return null;
     try {
         const response = await plugin.copyLocalAudio({
             ref,
@@ -186,7 +186,7 @@ export const nativeAudioUrlForRef = async (ref: string): Promise<string | null> 
  */
 export const requestAndroidAllFilesAccess = async (): Promise<boolean> => {
     const plugin = getPlugin();
-    if (!plugin?.requestAllFilesAccess) return false;
+    if (!isAndroidNativeRuntime() || !plugin?.requestAllFilesAccess) return false;
     try {
         const response = await plugin.requestAllFilesAccess();
         return response?.granted === true;
@@ -208,7 +208,7 @@ export const requestAndroidAllFilesAccess = async (): Promise<boolean> => {
  */
 export const scanAndroidDeviceMusic = async (): Promise<LocalSong[]> => {
     const plugin = getPlugin();
-    if (!plugin?.scanLocalAudio) {
+    if (!isAndroidNativeRuntime() || !plugin?.scanLocalAudio) {
         noteLibraryStep('local', 'scan:no-plugin');
         throw new Error('Android media scan is unavailable');
     }
@@ -285,7 +285,7 @@ export const pickAndroidLocalMusic = async (): Promise<LocalSong[]> => {
             hasPlugin: Boolean(plugin),
             methods: plugin ? Object.keys(plugin).join(',') : 'none',
         });
-        throw new Error('Android audio picker is unavailable');
+        throw new Error('Native audio picker is unavailable');
     }
 
     noteLibraryStep('local', 'pick:start', { source });
@@ -344,7 +344,7 @@ export const pickAndroidLocalMusic = async (): Promise<LocalSong[]> => {
         songs.push({
             id: `android-imported-${track.id}`,
             fileName,
-            filePath: `Android/Imported/${track.id}`,
+            filePath: `${isIosNativeRuntime() ? 'iOS' : 'Android'}/Imported/${track.id}`,
             nativeAudioRef: track.id,
             duration: Number(metadata?.duration) || Number(track.duration) || 0,
             fileSize: Number(track.fileSize) || 0,
@@ -363,7 +363,7 @@ export const pickAndroidLocalMusic = async (): Promise<LocalSong[]> => {
                 embeddedAlbum: metadata?.album,
                 fallbackAlbum: track.album || '',
             }),
-            folderName: ANDROID_IMPORTED_FOLDER_NAME,
+            folderName: isIosNativeRuntime() ? 'iOS 文件导入' : ANDROID_IMPORTED_FOLDER_NAME,
             hasManualLyricSelection: false,
             noAutoMatch: false,
         });

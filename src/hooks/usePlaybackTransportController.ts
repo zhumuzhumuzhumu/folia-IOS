@@ -83,16 +83,27 @@ export function usePlaybackTransportController({
         const handleAudioSessionResumed = () => {
             const context = audioContextRef.current;
             if (context && context.state !== 'running') {
-                void context.resume().catch(() => undefined);
+                void context.resume().catch(error => console.warn('[Folia] AudioContext resume failed', error));
             }
             const audio = audioRef.current;
             if (audio && wantsPlayback.current && audio.paused && !audio.ended) {
-                void audio.play().catch(() => undefined);
+                void audio.play().catch(error => {
+                    console.warn('[Folia] Interrupted playback could not resume', error);
+                    if (audio === audioRef.current && audio.paused) setPlayerState(PlayerState.PAUSED);
+                });
             }
         };
+        // A new song may start through the source loader without calling resumePlayback.
+        const rememberPlaying = (event: Event) => {
+            if (event.target === audioRef.current) wantsPlayback.current = true;
+        };
+        document.addEventListener('playing', rememberPlaying, true);
         window.addEventListener('folia-native-audio-session-resumed', handleAudioSessionResumed);
-        return () => window.removeEventListener('folia-native-audio-session-resumed', handleAudioSessionResumed);
-    }, [audioContextRef, audioRef]);
+        return () => {
+            document.removeEventListener('playing', rememberPlaying, true);
+            window.removeEventListener('folia-native-audio-session-resumed', handleAudioSessionResumed);
+        };
+    }, [audioContextRef, audioRef, setPlayerState]);
 
     const resumePlayback = useCallback(async () => {
         if (isNowPlayingStageActive) {

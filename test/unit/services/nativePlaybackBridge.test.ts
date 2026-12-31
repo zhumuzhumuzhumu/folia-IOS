@@ -33,6 +33,8 @@ describe('native playback push identity', () => {
     });
 
     it('changes when anything the lock screen shows changes', () => {
+        expect(buildNativePlaybackIdentity(payload({ duration: 0 }))).not.toBe(buildNativePlaybackIdentity(payload()));
+        expect(buildNativePlaybackIdentity(payload({ rate: 1.1 }))).not.toBe(buildNativePlaybackIdentity(payload()));
         const base = buildNativePlaybackIdentity(payload());
 
         expect(buildNativePlaybackIdentity(payload({ title: 'Other' }))).not.toBe(base);

@@ -1,8 +1,10 @@
+import { isCapacitorIos } from '../platform/runtime';
 import { PlayerState } from '../types';
 import { currentTime } from '../stores/motionSignals';
 import { getPlaybackSongKey } from '../utils/appPlaybackGuards';
 import {
   selectDisplayDuration,
+  selectDisplayCoverUrl,
   selectDisplayPlayerState,
   selectDisplaySong,
   usePlaybackStore,
@@ -13,7 +15,7 @@ type NativePlaybackPlugin = {
   clearPlaybackState: () => Promise<unknown>;
   addListener: (
     eventName: string,
-    listener: (event: { action?: string }) => void,
+    listener: (event: { action?: string; seconds?: number }) => void,
   ) => Promise<{ remove: () => Promise<void> }> | { remove: () => Promise<void> };
 };
 
@@ -28,19 +30,27 @@ type NativePlaybackPayload = {
   playing: boolean;
   position: number;
   duration: number;
+  rate?: number;
+};
+
+let displayAudio: (() => HTMLAudioElement | null) | undefined;
+export const bindNativeDisplayAudio = (read: () => HTMLAudioElement | null) => {
+  displayAudio = read;
+  return () => { if (displayAudio === read) displayAudio = undefined; };
 };
 
 const readPayload = (): NativePlaybackPayload | null => {
   const state = usePlaybackStore.getState();
   const song = selectDisplaySong(state);
-  if (!song) return null;
+  if (!song || (isCapacitorIos() && selectDisplayPlayerState(state) === PlayerState.IDLE)) return null;
   return {
     title: song.name || 'Unknown Song',
     artist: song.artists?.map((artist) => artist.name).filter(Boolean).join(' / ') || '',
     album: song.album?.name || '',
-    coverUrl: song.album?.coverUrl || (song as unknown as { coverUrl?: string }).coverUrl || '',
+    coverUrl: (isCapacitorIos() && selectDisplayCoverUrl(state)) || song.album?.coverUrl || (song as unknown as { coverUrl?: string }).coverUrl || '',
     songKey: getPlaybackSongKey(song),
     playing: selectDisplayPlayerState(state) === PlayerState.PLAYING,
+    rate: displayAudio?.()?.playbackRate ?? 1,
     position: Math.max(0, Math.round(currentTime.get() * 1000)),
     duration: Math.max(0, Math.round(selectDisplayDuration(state) * 1000)),
   };
@@ -63,23 +73,75 @@ export const buildNativePlaybackIdentity = (payload: NativePlaybackPayload): str
   payload.coverUrl,
   payload.songKey,
   payload.playing,
+  payload.duration,
+  payload.rate,
 ]);
 
+// URLSession cannot dereference a WebView blob. Convert once per displayed cover.
+let previewSource = '';
+let preview = '';
+let sentPreview = '';
+const prepareCover = (source: string, refresh: () => void) => {
+  if (previewSource !== source) {
+    previewSource = source;
+    preview = '';
+    if (/^(blob:|data:image|\/__folia_cover\/)/.test(source)) {
+      const image = new Image();
+      image.onload = () => {
+        if (previewSource !== source) return;
+        try {
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, 480 / Math.max(image.naturalWidth, image.naturalHeight));
+          canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+          canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+          const context = canvas.getContext('2d');
+          if (!context) throw new Error('Artwork canvas unavailable');
+          context.drawImage(image, 0, 0, canvas.width, canvas.height);
+          preview = canvas.toDataURL('image/jpeg', 0.85);
+          refresh();
+        } catch (error) {
+          console.warn('[FoliaNativePlayback] Artwork conversion failed', error);
+        }
+      };
+      image.onerror = () => console.warn('[FoliaNativePlayback] Artwork unavailable');
+      image.src = source;
+    }
+  }
+  return /^https?:/i.test(source) ? source : preview;
+};
+
+let stopped = false;
 let lastPushedIdentity = '';
 
 const pushState = (plugin: NativePlaybackPlugin, options: { force?: boolean } = {}) => {
   const payload = readPayload();
-  if (!payload) {
-    lastPushedIdentity = '';
-    void plugin.clearPlaybackState().catch(() => undefined);
+  if (payload?.playing) stopped = false;
+  if (!payload || stopped) {
+    previewSource = preview = sentPreview = '';
+    if (lastPushedIdentity === 'cleared') return;
+    lastPushedIdentity = 'cleared';
+    void plugin.clearPlaybackState().catch(error => {
+      lastPushedIdentity = '';
+      console.warn('[FoliaNativePlayback] clear failed', error);
+    });
     return;
   }
   const identity = buildNativePlaybackIdentity(payload);
   if (!options.force && identity === lastPushedIdentity) return;
   lastPushedIdentity = identity;
+  if (isCapacitorIos()) {
+    payload.coverUrl = prepareCover(payload.coverUrl, () => pushState(plugin, { force: true }));
+  }
+  const reuseCover = isCapacitorIos() && !!preview && sentPreview === preview;
+  sentPreview = preview;
   void plugin.updatePlaybackState({
     ...payload,
-  }).catch(() => undefined);
+    ...(reuseCover ? { coverUrl: undefined } : {}),
+  }).catch(error => {
+    lastPushedIdentity = '';
+    sentPreview = '';
+    console.warn('[FoliaNativePlayback] update failed', error);
+  });
 };
 
 export const installNativePlaybackBridge = async (
@@ -89,7 +151,7 @@ export const installNativePlaybackBridge = async (
   installed = true;
 
   try {
-    await plugin.addListener('mediaAction', ({ action }) => {
+    await plugin.addListener('mediaAction', ({ action, seconds }) => {
       if (!action) return;
       // iOS 的 AVAudioSession 中断结束/回前台时，原生会发这个 action。
       // 它不属于媒体按钮，单独转成一个事件，让播放 transport 恢复 AudioContext。
@@ -97,14 +159,23 @@ export const installNativePlaybackBridge = async (
         window.dispatchEvent(new CustomEvent('folia-native-audio-session-resumed'));
         return;
       }
+      if (action === 'stop') stopped = true;
       window.dispatchEvent(new CustomEvent('folia-native-media-action', {
-        detail: { action },
+        detail: { action, seconds },
       }));
     });
   } catch (error) {
     console.warn('[FoliaNativePlayback] Failed to listen for media actions', error);
   }
 
+  if (isCapacitorIos()) {
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) pushState(plugin, { force: true });
+    });
+    document.addEventListener('seeked', event => {
+      if (event.target === displayAudio?.()) pushState(plugin, { force: true });
+    }, true);
+  }
   usePlaybackStore.subscribe(() => pushState(plugin));
   window.setInterval(() => {
     const state = usePlaybackStore.getState();

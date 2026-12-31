@@ -11,8 +11,6 @@ import { StatusBar, Style } from '@capacitor/status-bar';
 
 export const installPlatformStatusBarStyle = (): void => {
     if (typeof window === 'undefined' || Capacitor.getPlatform() !== 'ios') return;
-    // 深色背景 + 白色状态栏文字；关闭 overlaysWebView 让 WebView 从状态栏下方开始，
-    // 避免 App 里大量的 fixed/absolute 全屏容器被状态栏压住。
-    void StatusBar.setStyle({ style: Style.Dark }).catch(() => undefined);
-    void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => undefined);
+    // SceneDelegate 的安全区约束负责尺寸，避免状态栏插件再次改写 WebView frame。
+    void StatusBar.setStyle({ style: Style.Dark }).catch(error => console.warn('[Folia] Status bar', error));
 };

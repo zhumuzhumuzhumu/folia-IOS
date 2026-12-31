@@ -113,6 +113,7 @@ import { useStagePlaybackController } from './hooks/useStagePlaybackController';
 import { useSongThemeAutoGeneration } from './hooks/useSongThemeAutoGeneration';
 import { useThemeController } from './hooks/useThemeController';
 import { useOnlineSongMetadataHydration } from './hooks/useOnlineSongMetadataHydration';
+import { bindNativeDisplayAudio } from './services/nativePlaybackBridge';
 import { useNativeMediaActions } from './hooks/useNativeMediaActions';
 import { useNativeBackButton } from './hooks/useNativeBackButton';
 import { resolveCommandPaletteSearchSource, resolveSearchSource, useSearchNavigationStore } from './stores/useSearchNavigationStore';
@@ -1578,7 +1579,15 @@ export default function App() {
         syncStageLyricsClock,
     });
 
+    useEffect(() => bindNativeDisplayAudio(() => getDisplayElement() ?? audioRef.current), [getDisplayElement, audioRef]);
     useNativeMediaActions({
+        seek: (seconds) => {
+            if (isNowPlayingControlDisabledRef.current || seekDuringTransition(seconds)) return;
+            const audio = audioRef.current;
+            if (!audio || !Number.isFinite(audio.duration) || audio.duration <= 0) return;
+            audio.currentTime = Math.min(seconds, audio.duration);
+            currentTime.set(audio.currentTime);
+        },
         play: resumePlayback,
         pause: pausePlayback,
         toggle: () => togglePlay(),

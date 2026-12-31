@@ -8,7 +8,7 @@
 
 Lyrics Reimagined // 辞曲新境 · iOS 非官方移植
 
-[![version](https://img.shields.io/badge/version-0.7.20--ios.1-blue)](#当前版本与下载)
+[![version](https://img.shields.io/badge/version-0.7.21--ios.1-blue)](#当前版本与下载)
 [![License](https://img.shields.io/github/license/chthollyphile/folia-major)](https://github.com/chthollyphile/folia-major/blob/main/LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D24-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![iOS](https://img.shields.io/badge/iOS-15%2B%20%C2%B7%20tested%20on%2027.0.1-000000?logo=apple&logoColor=white)](#)
@@ -59,7 +59,7 @@ Folia 是一个以全屏沉浸式歌词为核心的在线音乐播放器，支�
 
 ## 当前版本与下载
 
-**当前版本：`0.7.20-ios.1`**（首个 iOS 测试发行版，在 iPhone 17,4 / iOS 27.0.1 上实测）。
+**当前版本：`0.7.21-ios.1`**（iOS 兼容性更新，iPhone 17,4 / iOS 27.0.1 上实测）。
 
 - 下载：[Releases 页面](https://github.com/zhumuzhumuzhumu/folia-IOS/releases/latest) 中的 `Folia-unsigned.ipa`；
 - 这是**未签名**包，不能直接安装，必须先用 Apple ID / 开发者证书签名（见 [安装](#3-安装到-iphone--ipad)）；
@@ -206,6 +206,16 @@ npm run typecheck         # TypeScript 类型检查
 - **分发**：第三方音乐接口与内容版权风险由使用者承担，不建议也不能上架 App Store。
 
 ## 更新日志
+
+### 0.7.21-ios.1（iOS 兼容性更新）
+
+- 完善锁屏/控制中心媒体控制：原生发布 Now Playing 信息（标题、歌手、专辑、封面、时长、倍速），支持锁屏/控制中心拖动进度、停止时清除状态，切歌后旧封面不会回写；封面缩略图可在 WebView 内生成并传给原生；
+- 中断恢复更准确：根据 `AVAudioSession` 中断的 `shouldResume` 选项与当前播放意愿决定是否恢复，耳机/蓝牙断开时暂停；iOS 上不再由 Web 端 `navigator.mediaSession` 与原生同时发布；
+- 平台判断拆分：iOS 不再被归入 Android 分支；本地导入保留原有歌曲 ID，iOS 导入使用独立的目录名与路径；
+- Cookie 仓库：迁移到 `Application Support`，加入旧 `Documents` 文件迁移、并发写入串行化、路径匹配修正与文件保护；
+- 本地音频服务：远端音频令牌改为随机 UUID，代理请求补 Cookie，非法 Range 返回 416；
+- UI 与性能：WebView 由安全区容器约束并避让键盘，关闭外层回弹，iOS 状态栏插件不再直接改写 WebView frame，移动端帧率与部分渲染默认值适配 iOS；
+- 新增 `Build-IPA.command`（macOS 本地构建脚本）、[iOS 兼容性审计文档](docs/IOS_COMPATIBILITY_AUDIT.md) 与原生媒体动作单元测试。
 
 ### 0.7.20-ios.1（首个 iOS 发行版）
 

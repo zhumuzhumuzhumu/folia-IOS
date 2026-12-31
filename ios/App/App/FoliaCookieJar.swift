@@ -37,8 +37,19 @@ final class FoliaCookieJar {
     private weak var webViewCookieStore: WKHTTPCookieStore?
 
     private init() {
-        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let manager = FileManager.default
+        let base = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         storeURL = base.appendingPathComponent("folia-cookies.json")
+        let legacy = manager.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("folia-cookies.json")
+        do {
+            try manager.createDirectory(at: base, withIntermediateDirectories: true)
+            if manager.fileExists(atPath: legacy.path), !manager.fileExists(atPath: storeURL.path) {
+                try manager.moveItem(at: legacy, to: storeURL)
+            }
+        } catch {
+            NSLog("Folia cookie migration failed: %@", error.localizedDescription)
+        }
         load()
     }
 
@@ -68,7 +79,7 @@ final class FoliaCookieJar {
             let domain = cookie.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
             guard !domain.isEmpty else { return false }
             guard host == domain || host.hasSuffix("." + domain) else { return false }
-            return path.hasPrefix(cookie.path)
+            return path == cookie.path || path.hasPrefix(cookie.path.hasSuffix("/") ? cookie.path : cookie.path + "/")
         }.sorted { $0.path.count > $1.path.count }
     }
 
@@ -83,8 +94,8 @@ final class FoliaCookieJar {
         lock.lock()
         cookies[cookie.identity] = cookie
         let snapshot = Array(cookies.values)
-        lock.unlock()
         persist(snapshot)
+        lock.unlock()
         mirrorToWebView(cookie)
     }
 
@@ -100,8 +111,8 @@ final class FoliaCookieJar {
         }
         identities.forEach { cookies.removeValue(forKey: $0) }
         let snapshot = Array(cookies.values)
-        lock.unlock()
         persist(snapshot)
+        lock.unlock()
         for identity in identities {
             let parts = identity.split(separator: "|", maxSplits: 2).map(String.init)
             guard parts.count == 3 else { continue }
@@ -114,7 +125,7 @@ final class FoliaCookieJar {
                 .expires: Date(timeIntervalSince1970: 0),
             ])
             if let expired, let store = currentWebViewStore() {
-                store.delete(expired, completionHandler: nil)
+                DispatchQueue.main.async { store.delete(expired, completionHandler: nil) }
             }
         }
     }
@@ -122,8 +133,8 @@ final class FoliaCookieJar {
     func removeAlsoDeletingAll() {
         lock.lock()
         cookies.removeAll()
-        lock.unlock()
         persist([])
+        lock.unlock()
     }
 
     /// 把响应里的 Set-Cookie 头写进仓库。
@@ -146,8 +157,8 @@ final class FoliaCookieJar {
                 lock.lock()
                 cookies[record.identity] = record
                 let snapshot = Array(cookies.values)
-                lock.unlock()
                 persist(snapshot)
+                lock.unlock()
                 mirrorToWebView(record)
             }
         }
@@ -192,19 +203,26 @@ final class FoliaCookieJar {
             properties[.expires] = Date(timeIntervalSince1970: expiresAt)
         }
         guard let httpCookie = HTTPCookie(properties: properties) else { return }
-        store.setCookie(httpCookie, completionHandler: nil)
+        DispatchQueue.main.async { store.setCookie(httpCookie, completionHandler: nil) }
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: storeURL) else { return }
-        guard let decoded = try? JSONDecoder().decode([FoliaStoredCookie].self, from: data) else { return }
-        lock.lock()
-        cookies = Dictionary(uniqueKeysWithValues: decoded.map { ($0.identity, $0) })
-        lock.unlock()
+        guard FileManager.default.fileExists(atPath: storeURL.path) else { return }
+        do {
+            let decoded = try JSONDecoder().decode([FoliaStoredCookie].self, from: Data(contentsOf: storeURL))
+            for cookie in decoded where !cookie.isExpired { cookies[cookie.identity] = cookie }
+        } catch {
+            NSLog("Folia cookie load failed: %@", error.localizedDescription)
+        }
     }
 
+    // Serialize snapshots with mutations so concurrent provider responses cannot roll back a login.
     private func persist(_ snapshot: [FoliaStoredCookie]) {
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: storeURL, options: .atomic)
+        do {
+            let data = try JSONEncoder().encode(snapshot)
+            try data.write(to: storeURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        } catch {
+            NSLog("Folia cookie save failed: %@", error.localizedDescription)
+        }
     }
 }

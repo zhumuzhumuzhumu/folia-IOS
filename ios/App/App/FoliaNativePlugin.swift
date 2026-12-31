@@ -286,33 +286,32 @@ public class FoliaNativePlugin: CAPPlugin, CAPBridgedPlugin, UIDocumentPickerDel
     // MARK: - 播放与系统
 
     @objc func updatePlaybackState(_ call: CAPPluginCall) {
-        FoliaMediaSession.shared.update(
-            title: call.getString("title") ?? "",
-            artist: call.getString("artist") ?? "",
-            album: call.getString("album") ?? "",
-            coverURL: call.getString("coverUrl") ?? "",
-            playing: call.getBool("playing", false),
-            positionMs: call.getDouble("position") ?? 0,
-            durationMs: call.getDouble("duration") ?? 0
-        )
-        call.resolve()
+        DispatchQueue.main.async {
+            FoliaMediaSession.shared.update(
+                title: call.getString("title") ?? "",
+                artist: call.getString("artist") ?? "",
+                album: call.getString("album") ?? "",
+                coverURL: call.getString("coverUrl"),
+                playing: call.getBool("playing", false),
+                rate: call.getDouble("rate") ?? 1,
+                positionMs: call.getDouble("position") ?? 0,
+                durationMs: call.getDouble("duration") ?? 0
+            )
+            call.resolve()
+        }
     }
 
     @objc func clearPlaybackState(_ call: CAPPluginCall) {
-        FoliaMediaSession.shared.clear()
-        call.resolve()
+        DispatchQueue.main.async {
+            FoliaMediaSession.shared.clear()
+            call.resolve()
+        }
     }
 
     @objc func getPlaybackDiagnostics(_ call: CAPPluginCall) {
-        let result: [String: Any] = [
-            "cover": "",
-            "status": "none",
-            "detail": "",
-            "at": 0,
-            "applied": false,
-            "power": "ios",
-        ]
-        call.resolve(result)
+        DispatchQueue.main.async {
+            call.resolve(FoliaMediaSession.shared.diagnostics())
+        }
     }
 
     @objc func exitApp(_ call: CAPPluginCall) {

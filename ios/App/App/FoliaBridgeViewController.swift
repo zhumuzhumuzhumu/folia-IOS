@@ -21,7 +21,7 @@ class FoliaBridgeViewController: CAPBridgeViewController {
         webView?.isOpaque = false
         webView?.backgroundColor = UIColor(red: 9.0 / 255.0, green: 9.0 / 255.0, blue: 11.0 / 255.0, alpha: 1.0)
         webView?.scrollView.backgroundColor = webView?.backgroundColor
-        webView?.scrollView.bounces = true
+        webView?.scrollView.bounces = false
         // App 背景固定 #09090b，状态栏用浅色文字；StatusBar 插件会按全局配置再设一次，
         // 这里与 viewDidAppear 一起兜底，避免因插件通知时序变成深色文字。
         statusBarStyle = .lightContent

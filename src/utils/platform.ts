@@ -1,3 +1,5 @@
+import { isCapacitorMobile } from '../platform/runtime';
+
 // src/utils/platform.ts
 // One place to answer "is this a Mac", so keyboard handling and the shortcut hints the user reads
 // can never disagree about it. Detection is by user agent because the renderer runs both in a
@@ -35,3 +37,4 @@ export const isAndroidNativeRuntime = (): boolean => (
 
 /** 模块加载时求值一次：渲染器每帧读它，避免反复探测。 */
 export const IS_ANDROID_WEBVIEW = isAndroidNativeRuntime();
+export const IS_MOBILE_WEBVIEW = isCapacitorMobile();

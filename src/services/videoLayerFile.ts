@@ -1,6 +1,6 @@
 import { getFromCache, removeFromCache, saveToCache } from './db';
 import { VIDEO_LAYER_FILE_BLOB_KEY, putCacheEntry } from './repositories/cacheRepository';
-import { isCapacitorAndroid } from '../platform/runtime';
+import { isCapacitorMobile } from '../platform/runtime';
 
 // src/services/videoLayerFile.ts
 // Local video file for the video layer behind the lyrics. Where the File System Access API exists
@@ -113,7 +113,7 @@ export const canPersistVideoLayerFile = (): boolean => (
  */
 const canUseFileHandlePersistence = (): boolean => (
     typeof window !== 'undefined'
-    && !isCapacitorAndroid()
+    && !isCapacitorMobile()
     && typeof (window as OpenFilePickerWindow).showOpenFilePicker === 'function'
 );
 
